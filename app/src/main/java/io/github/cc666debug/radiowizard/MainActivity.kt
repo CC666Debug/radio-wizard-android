@@ -320,7 +320,33 @@ class MainActivity : AppCompatActivity() {
     // ── Following the speaker ───────────────────────
 
     private val mediaCallback = object : RemoteMediaClient.Callback() {
-        override fun onStatusUpdated() = sendStatus()
+        override fun onStatusUpdated() { sendStatus(); watchLive() }
+    }
+
+    // ── A radio stream that stops on the speaker ────
+    // 2026-12-07 log: Radio Caprice played a few minutes, then the speaker reported IDLE (ERROR) 13 times in a day.
+    // The page restarts it, but the page is frozen while the screen is off, so the music stayed off until a tap.
+    // Here the phone app sends the same station again straight away (live radio has no end). No timers kept running:
+    // it only reacts to the speaker's own report. At most 6 tries in a row; a stop by voice/Home is CANCELLED, never ERROR.
+    private var liveMedia: MediaInfo? = null
+    private var livePlayed = false
+    private var liveTries = 0
+    private fun watchLive() {
+        val live = liveMedia ?: return
+        val st = session?.remoteMediaClient?.mediaStatus ?: return
+        val id = (st.getQueueItemById(st.currentItemId)?.media ?: st.mediaInfo)?.contentId
+        if (id != null && id != live.contentId) { liveMedia = null; return }   // something else plays now
+        if (st.playerState == MediaStatus.PLAYER_STATE_PLAYING) { livePlayed = true; liveTries = 0; return }
+        if (st.playerState != MediaStatus.PLAYER_STATE_IDLE) return
+        val why = st.idleReason
+        if (why != MediaStatus.IDLE_REASON_ERROR && why != MediaStatus.IDLE_REASON_FINISHED) { liveMedia = null; return }
+        if (!livePlayed || liveTries >= 6) return
+        liveTries++; livePlayed = false
+        val title = live.metadata?.getString(MediaMetadata.KEY_TITLE) ?: "the station"
+        log("stream stopped on the speaker: sending $title again (try $liveTries)")
+        val client = session?.remoteMediaClient ?: return
+        client.load(MediaLoadRequestData.Builder().setAutoplay(true).setMediaInfo(live).build())
+            .setResultCallback { r -> if (r.status.isSuccess) livePlayed = true }
     }
     private val volumeListener = object : Cast.Listener() {
         override fun onVolumeChanged() { sendStatus(); keys.speakerVolumeChanged() }
@@ -371,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         session?.remoteMediaClient?.unregisterCallback(mediaCallback)
         session?.removeCastListener(volumeListener)
         session = null
+        liveMedia = null
         main.removeCallbacks(tick); tickEl = 0L
         if (!keepAlive) CastKeepAliveService.stop(this)
         if (Build.VERSION.SDK_INT >= 26) web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -1112,7 +1139,8 @@ class MainActivity : AppCompatActivity() {
             if (a.optBoolean("queue")) {
                 req.setQueueData(MediaQueueData.Builder().setItems(listOf(queueItem(a))).setStartIndex(0)
                     .setRepeatMode(MediaStatus.REPEAT_MODE_REPEAT_OFF).build())
-            } else req.setMediaInfo(mediaInfo(a))
+            } else req.setMediaInfo(mediaInfo(a).also { liveMedia = if (it.streamType == MediaInfo.STREAM_TYPE_LIVE) it else null; livePlayed = false; liveTries = 0 })
+            if (a.optBoolean("queue")) liveMedia = null
             client.load(req.build()).setResultCallback { r -> sendResult(id, r.status.isSuccess, r.status.statusMessage ?: "load_failed") }
         }
 

@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.cc666debug.radiowizard"
         minSdk = 24
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.19"
+        versionCode = 21
+        versionName = "1.20"
     }
 
     compileOptions {
